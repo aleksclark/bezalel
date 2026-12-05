@@ -12,7 +12,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /bezalel ./cmd/bezalel
 # Build gopls with the same toolchain so it matches the runtime Go version.
-RUN go install golang.org/x/tools/gopls@latest
+RUN go install golang.org/x/tools/gopls@v0.23.0
 
 FROM alpine:3.20
 

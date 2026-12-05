@@ -180,9 +180,7 @@ func (m *Manager) Cleanup() int {
 	m.jobs.Range(func(key, value any) bool {
 		job := value.(*BackgroundJob)
 		completedAt := job.completedAt.Load()
-		if completedAt > 0 && now-completedAt > retention {
-			m.jobs.Delete(key)
-			m.jobCount.Add(-1)
+		if completedAt > 0 && now-completedAt > retention && m.forget(key) {
 			removed++
 		}
 		return true
@@ -206,8 +204,10 @@ func (m *Manager) KillAll() {
 // its own context.Background()-derived context so it survives cancellation of
 // the originating request; the caller's ctx is intentionally not used here.
 func (m *Manager) startJob(_ context.Context, command, workingDir, description string) (*BackgroundJob, error) {
-	if m.jobCount.Load() >= MaxBackgroundJobs {
-		return nil, fmt.Errorf("maximum background jobs (%d) reached", MaxBackgroundJobs)
+	for m.jobCount.Load() >= MaxBackgroundJobs {
+		if !m.evictOldestCompleted() {
+			return nil, fmt.Errorf("maximum background jobs (%d) reached", MaxBackgroundJobs)
+		}
 	}
 
 	id := fmt.Sprintf("%03X", m.idCounter.Add(1))
@@ -245,8 +245,32 @@ func (m *Manager) startJob(_ context.Context, command, workingDir, description s
 }
 
 func (m *Manager) removeJob(id string) {
-	m.jobs.Delete(id)
-	m.jobCount.Add(-1)
+	m.forget(id)
+}
+
+func (m *Manager) forget(key any) bool {
+	if _, ok := m.jobs.LoadAndDelete(key); ok {
+		m.jobCount.Add(-1)
+		return true
+	}
+	return false
+}
+
+func (m *Manager) evictOldestCompleted() bool {
+	var oldestKey any
+	var oldest int64
+	m.jobs.Range(func(key, value any) bool {
+		completedAt := value.(*BackgroundJob).completedAt.Load()
+		if completedAt > 0 && (oldestKey == nil || completedAt < oldest) {
+			oldestKey, oldest = key, completedAt
+		}
+		return true
+	})
+	if oldestKey == nil {
+		return false
+	}
+	m.forget(oldestKey)
+	return true
 }
 
 func (m *Manager) jobToResult(job *BackgroundJob) *Result {
